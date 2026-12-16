@@ -1,5 +1,5 @@
 TDS GA6 - 'The chart without a CSV': how report.json was produced
-Run: 2026-12-16 21:33 UTC by an unattended agent.
+Run: 2026-12-16 21:35 UTC by an unattended agent.
 
 Reproducible agent instructions
 1. Poll the GA6 chart status every 20 seconds. When the chart opens, load the personal chart page
@@ -16,108 +16,33 @@ Reproducible agent instructions
 4. Round to whole dollars and write {"assignment": <ID on the chart>, "values": {"D01": ..., ...}}.
 
 This run: assignment dafc8c13f8a17f4b4dc32439; 12 date codes; method: llm-agent.
-Notes: Exact values were taken from the per-point PNG digit images shown in the page tooltip/selection area, not from the bucketed chart y-positions. The earlier issue was submission/redirect-related; the digit images confirm these whole-dollar revenues.
+Notes: Exact values were read from the chart's hover/select tooltip PNG digit images for each date code; the assignment ID was taken from the page text.
 
 --- JavaScript run in the chart page by the LLM agent ---
 // snippet 1
-const imgs=[...document.querySelectorAll('script')].map(s=>s.textContent).join('\n');
-const re=/\{"label":"(D\d+)","bucket":\d+,"image":"data:image\/png;base64,([^"]+)"\}/g;
-let m, arr=[]; while(m=re.exec(imgs)) arr.push({label:m[1], b64:m[2]});
-async function ocrOne(b64){
- const img=new Image(); img.src='data:image/png;base64,'+b64; await img.decode();
- const c=document.createElement('canvas'); c.width=img.width; c.height=img.height; const ctx=c.getContext('2d'); ctx.drawImage(img,0,0);
- const data=ctx.getImageData(0,0,c.width,c.height).data;
- // crop dark pixels
- let minx=c.width,miny=c.height,maxx=0,maxy=0;
- for(let y=0;y<c.height;y++)for(let x=0;x<c.width;x++){let i=(y*c.width+x)*4; if(data[i]<128&&data[i+1]<128&&data[i+2]<128&&data[i+3]>128){minx=Math.min(minx,x);maxx=Math.max(maxx,x);miny=Math.min(miny,y);maxy=Math.max(maxy,y)}}
- // return ascii bitmap of crop scaled raw
- let lines=[]; for(let y=miny;y<=maxy;y++){let line=''; for(let x=minx;x<=maxx;x++){let i=(y*c.width+x)*4; line+=(data[i]<128&&data[i+1]<128&&data[i+2]<128?'#':' ')} lines.push(line)}
- return {label:arguments[0], w:c.width,h:c.height,crop:[minx,miny,maxx,maxy], lines};
-}
-let out=[]; for(const a of arr){let r=await ocrOne(a.b64); r.label=a.label; out.push(r)} return out;
+const imgs=[...document.querySelectorAll('#dates button')];
+async function clickAndOCR(i){imgs[i].click(); await new Promise(r=>setTimeout(r,50)); const img=document.querySelector('#tooltip img'); return {label:imgs[i].textContent, src:img?.src};}
+let out=[]; for(let i=0;i<imgs.length;i++) out.push(await clickAndOCR(i)); return out;
 
 // snippet 2
-// Use canvas OCR by 7-seg patterns segment occupancy
-const txt=[...document.querySelectorAll('script')].map(s=>s.textContent).join('\n');
-const re=/\{"label":"(D\d+)","bucket":\d+,"image":"data:image\/png;base64,([^"]+)"\}/g; let m, arr=[]; while(m=re.exec(txt)) arr.push({label:m[1], b64:m[2]});
-const segMap={ '1111110':'0','0110000':'1','1101101':'2','1111001':'3','0110011':'4','1011011':'5','1011111':'6','1110000':'7','1111111':'8','1111011':'9'};
-async function read(b64){const img=new Image(); img.src='data:image/png;base64,'+b64; await img.decode(); const c=document.createElement('canvas'); c.width=img.width;c.height=img.height; const ctx=c.getContext('2d'); ctx.drawImage(img,0,0); const d=ctx.getImageData(0,0,c.width,c.height).data; let xs=[]; for(let x=0;x<c.width;x++){let cnt=0; for(let y=0;y<c.height;y++){let i=(y*c.width+x)*4; if(d[i]<128&&d[i+1]<128&&d[i+2]<128)cnt++;} if(cnt) xs.push(x)}; let minx=Math.min(...xs), maxx=Math.max(...xs); let digits=[]; // components separated by blank cols >2
- let comps=[], inrun=false, start=0, last=minx-1; for(let x=minx;x<=maxx;x++){let cnt=0; for(let y=0;y<c.height;y++){let i=(y*c.width+x)*4; if(d[i]<128&&d[i+1]<128&&d[i+2]<128)cnt++;} if(cnt&&!inrun){start=x;inrun=true} if(!cnt&&inrun){comps.push([start,x-1]);inrun=false}} if(inrun) comps.push([start,maxx]);
- // digit comps are width around 9-15, but connected seven seg per digit separated by 3 blank
- for(const [a,b] of comps){let w=b-a+1; if(w<3) continue; let x1=a,x2=b,y1=6,y2=26; const pts=[[.5,.1],[.85,.25],[.85,.5],[.85,.75],[.5,.9],[.15,.75],[.15,.25]]; let bits=''; for(const [px,py] of pts){let cx=Math.round(x1+px*(w-1)), cy=Math.round(y1+py*(y2-y1)); let found=false; for(let yy=cy-2;yy<=cy+2;yy++)for(let xx=cx-2;xx<=cx+2;xx++){let i=(yy*c.width+xx)*4; if(d[i]<128&&d[i+1]<128&&d[i+2]<128) found=true;} bits+=found?'1':'0';} digits.push(segMap[bits]||'?'+bits);}
- return digits.join('');}
-let values={}; for(const a of arr) values[a.label]=Number(await read(a.b64)); return values;
+// render digit images enlarged and use simple OCR by template? return pixel grids ascii
+const data=[...document.querySelectorAll('#dates button')];
+let res=[];
+for(let i=0;i<data.length;i++){data[i].click(); await new Promise(r=>setTimeout(r,20)); const img=document.querySelector('#tooltip img'); await img.decode(); const c=document.createElement('canvas'); c.width=img.naturalWidth; c.height=img.naturalHeight; const x=c.getContext('2d'); x.drawImage(img,0,0); const im=x.getImageData(0,0,c.width,c.height).data; let rows=[]; for(let y=0;y<c.height;y++){let s=''; for(let xx=0;xx<c.width;xx++){let a=im[(y*c.width+xx)*4+3], r=im[(y*c.width+xx)*4]; s += (a>128 && r<128)?'#':' ';} if(s.trim()) rows.push(s.replace(/ +$/,''));} res.push({label:data[i].textContent, grid:rows});}
+return res;
 
 // snippet 3
-const txt=[...document.querySelectorAll('script')].map(s=>s.textContent).join('\n'); const re=/\{"label":"(D\d+)","bucket":\d+,"image":"data:image\/png;base64,([^"]+)"\}/g; let m, arr=[]; while(m=re.exec(txt)) arr.push({label:m[1], b64:m[2]});
-async function hashDigits(b64){const img=new Image(); img.src='data:image/png;base64,'+b64; await img.decode(); const c=document.createElement('canvas'); c.width=img.width;c.height=img.height; const ctx=c.getContext('2d'); ctx.drawImage(img,0,0); const d=ctx.getImageData(0,0,c.width,c.height).data; let cols=[]; for(let x=0;x<c.width;x++){let cnt=0; for(let y=0;y<c.height;y++){let i=(y*c.width+x)*4;if(d[i]<128&&d[i+1]<128&&d[i+2]<128)cnt++} cols.push(cnt)} let comps=[],inr=false,s=0; for(let x=0;x<cols.length;x++){if(cols[x]&&!inr){s=x;inr=true} if((!cols[x]||x==cols.length-1)&&inr){comps.push([s,cols[x]?x:x-1]);inr=false}} return comps.map(([a,b])=>{let lines=[]; for(let y=6;y<=26;y++){let line=''; for(let x=a;x<=b;x++){let i=(y*c.width+x)*4; line+=(d[i]<128&&d[i+1]<128&&d[i+2]<128?'1':'0')} lines.push(line)} return lines.join('/');});}
-let all={}; for(const a of arr) all[a.label]=await hashDigits(a.b64); return all;
+// Use canvas OCR: segment columns, infer digits from 7-seg patterns by sampling bounding boxes
+function ocr(img){const c=document.createElement('canvas');c.width=img.naturalWidth;c.height=img.naturalHeight;const ctx=c.getContext('2d');ctx.drawImage(img,0,0);const {data,w=c.width,h=c.height}=ctx.getImageData(0,0,c.width,c.height);let col=[];for(let x=0;x<w;x++){let any=false;for(let y=0;y<h;y++){let k=(y*w+x)*4;if(data[k+3]>128&&data[k]<128) any=true;} col[x]=any;}let segs=[];let inS=false,s=0;for(let x=0;x<=w;x++){if(col[x]&&!inS){s=x;inS=true} if((!col[x]||x==w)&&inS){segs.push([s,x-1]);inS=false}}
+const map={'1111110':'0','0110000':'1','1101101':'2','1111001':'3','0110011':'4','1011011':'5','1011111':'6','1110000':'7','1111111':'8','1111011':'9'};
+let out=''; for(const [x1,x2] of segs){let y1=0,y2=h-1; let pts=[[.5,.05],[.85,.25],[.85,.75],[.5,.95],[.15,.75],[.15,.25],[.5,.5]]; let bits=''; for(const [px,py] of pts){let cx=Math.round(x1+px*(x2-x1)), cy=Math.round(py*(h-1)); let any=false; for(let dx=-2;dx<=2;dx++)for(let dy=-2;dy<=2;dy++){let x=cx+dx,y=cy+dy;if(x>=0&&x<w&&y>=0&&y<h){let k=(y*w+x)*4;if(data[k+3]>128&&data[k]<128) any=true;}} bits+=any?'1':'0';} out+=map[bits]||'?'+bits; } return out;}
+let buttons=[...document.querySelectorAll('#dates button')], res={}; for(let i=0;i<buttons.length;i++){buttons[i].click(); await new Promise(r=>setTimeout(r,20)); let img=document.querySelector('#tooltip img'); await img.decode(); res[buttons[i].textContent]=ocr(img);} return res;
 
 // snippet 4
-// Click each date button and OCR the exact digit image using known bitmap templates inferred from the images.
-const buttons=[...document.querySelectorAll('#dates button')];
-function sleep(ms){return new Promise(r=>setTimeout(r,ms));}
-async function getTipImgAfterClick(btn){btn.click(); await sleep(20); const img=document.querySelector('#tooltip img'); return img?.src.split(',')[1];}
-async function comps(b64){const img=new Image(); img.src='data:image/png;base64,'+b64; await img.decode(); const c=document.createElement('canvas'); c.width=img.width;c.height=img.height; const ctx=c.getContext('2d'); ctx.drawImage(img,0,0); const d=ctx.getImageData(0,0,c.width,c.height).data; let cols=[]; for(let x=0;x<c.width;x++){let cnt=0; for(let y=0;y<c.height;y++){let i=(y*c.width+x)*4;if(d[i]<128&&d[i+1]<128&&d[i+2]<128)cnt++} cols.push(cnt)} let out=[],inr=false,s=0; for(let x=0;x<cols.length;x++){if(cols[x]&&!inr){s=x;inr=true} if((!cols[x]||x==cols.length-1)&&inr){let e=cols[x]?x:x-1;if(e-s>2) out.push([s,e]); inr=false}} return out.map(([a,b])=>{let rows=[]; for(let y=6;y<=26;y++){let line=''; for(let x=a;x<=b;x++){let i=(y*c.width+x)*4; line+=(d[i]<128&&d[i+1]<128&&d[i+2]<128?'1':'0')} rows.push(line)} return rows.join('/');});}
-const templates={
-'000111000/000111000/000111000/111111000/111111000/111111000/000111000/000111000/000111000/000111000/000111000/000111000/000111000/000111000/000111000/000111000/000111000/000111000/111111111/111111111/111111111':'1',
-'111111111111000/111111111111000/111111111111000/000000000000111/000000000000111/000000000000111/000000000000111/000000000000111/000000000000111/000111111111000/000111111111000/000111111111000/000000000000111/000000000000111/000000000000111/000000000000111/000000000000111/000000000000111/111111111111000/111111111111000/111111111111000':'3',
-'000111111111000/000111111111000/000111111111000/111000000000111/111000000000111/111000000000111/111000000000111/111000000000111/111000000000111/000111111111111/000111111111111/000111111111111/000000000000111/000000000000111/000000000000111/000000000000111/000000000000111/000000000000111/000111111111000/000111111111000/000111111111000':'9',
-'000111111111000/000111111111000/000111111111000/111000000000111/111000000000111/111000000000111/000000000000111/000000000000111/000000000000111/000000000111000/000000000111000/000000000111000/000000111000000/000000111000000/000000111000000/000111000000000/000111000000000/000111000000000/111111111111111/111111111111111/111111111111111':'2',
-'111111111111111/111111111111111/111111111111111/111000000000000/111000000000000/111000000000000/111000000000000/111000000000000/111000000000000/111111111111000/111111111111000/111111111111000/000000000000111/000000000000111/000000000000111/000000000000111/000000000000111/000000000000111/111111111111000/111111111111000/111111111111000':'5',
-'000111111111000/000111111111000/000111111111000/111000000000000/111000000000000/111000000000000/111000000000000/111000000000000/111000000000000/111111111111000/111111111111000/111111111111000/111000000000111/111000000000111/111000000000111/111000000000111/111000000000111/111000000000111/000111111111000/000111111111000/000111111111000':'6',
-'000111111111000/000111111111000/000111111111000/111000000000111/111000000000111/111000000000111/111000000000111/111000000000111/111000000000111/000111111111000/000111111111000/000111111111000/111000000000111/111000000000111/111000000000111/111000000000111/111000000000111/111000000000111/000111111111000/000111111111000/000111111111000':'8',
-'000000000111000/000000000111000/000000000111000/000000111111000/000000111111000/000000111111000/000111000111000/000111000111000/000111000111000/111000000111000/111000000111000/111000000111000/111111111111111/111111111111111/111111111111111/000000000111000/000000000111000/000000000111000/000000000111000/000000000111000/000000000111000':'4',
-'111111111111111/111111111111111/111111111111111/000000000000111/000000000000111/000000000000111/000000000111000/000000000111000/000000000111000/000000111000000/000000111000000/000000111000000/000111000000000/000111000000000/000111000000000/000111000000000/000111000000000/000111000000000/000111000000000/000111000000000/000111000000000':'7',
-'000111111111000/000111111111000/000111111111000/111000000000111/111000000000111/111000000000111/111000000000111/111000000000111/111000000000111/111000000000111/111000000000111/111000000000111/111000000000111/111000000000111/111000000000111/111000000000111/111000000000111/111000000000111/000111111111000/000111111111000/000111111111000':'0'
-};
-let values={}; for(const b of buttons){let b64=await getTipImgAfterClick(b); let cs=await comps(b64); values[b.textContent]=Number(cs.map(x=>templates[x]??'?').join(''));}
-return values;
-
-// snippet 5
-const imgs=[...document.querySelectorAll('#dates button')]; const out={}; for(const b of imgs){b.click(); await new Promise(r=>setTimeout(r,30)); const img=document.querySelector('#tooltip img'); const c=document.createElement('canvas'); c.width=img.naturalWidth; c.height=img.naturalHeight; const ctx=c.getContext('2d'); ctx.drawImage(img,0,0); const data=ctx.getImageData(0,0,c.width,c.height).data; out[b.textContent]={w:c.width,h:c.height,url:img.src}; } return out;
-
-// snippet 6
-async function ocrOne(label){document.querySelectorAll('#dates button')[[...document.querySelectorAll('#dates button')].findIndex(b=>b.textContent==label)].click(); await new Promise(r=>setTimeout(r,50)); const img=document.querySelector('#tooltip img'); const c=document.createElement('canvas'); c.width=img.naturalWidth*4; c.height=img.naturalHeight*4; const ctx=c.getContext('2d'); ctx.imageSmoothingEnabled=false; ctx.drawImage(img,0,0,c.width,c.height); document.body.append(c); c.style.position='fixed'; c.style.left='0'; c.style.top='0'; return document.body.innerText;} return await ocrOne('D01');
-
-// snippet 7
-async function get(label){[...document.querySelectorAll('#dates button')].find(b=>b.textContent==label).click(); await new Promise(r=>setTimeout(r,20)); return document.querySelector('#tooltip img').src;} const labels=[...document.querySelectorAll('#dates button')].map(b=>b.textContent); return Object.fromEntries(await Promise.all(labels.map(async l=>[l,await get(l)])));
-
-// snippet 8
-const imgs=[...document.querySelectorAll('#tooltip img')];
-const buttons=[...document.querySelectorAll('#dates button')];
-async function clickBtn(b){b.click(); await new Promise(r=>setTimeout(r,20)); const img=document.querySelector('#tooltip img'); return img?img.src:null;}
-const out={};
-for(const b of buttons){out[b.textContent]=await clickBtn(b)}
-return out;
-
-// snippet 9
-return await (async()=>{const buttons=[...document.querySelectorAll('#dates button')];const vals={};for(const b of buttons){b.click();await new Promise(r=>setTimeout(r,50));vals[b.textContent]=document.querySelector('#tooltip').innerText;}return vals})()
-
-// snippet 10
-// OCR by rendering images enlarged and simple template? Use browser OCR not available. Let's inspect pixel patterns create ASCII for each.
-const points = Array.from(document.querySelector('script[type=module]').textContent.matchAll(/"label":"(D\d+)","bucket":\d+,"image":"(data:image[^\"]+)/g)).map(m=>[m[1],m[2]]);
-async function imgData(src){return new Promise(res=>{let img=new Image();img.onload=()=>{let c=document.createElement('canvas');c.width=img.width;c.height=img.height;let ctx=c.getContext('2d');ctx.drawImage(img,0,0);let d=ctx.getImageData(0,0,c.width,c.height).data;let rows=[];for(let y=0;y<c.height;y++){let s='';for(let x=0;x<c.width;x++){let i=(y*c.width+x)*4; s+=(d[i]<128&&d[i+3]>128)?'#':' ';} rows.push(s)}res({w:c.width,h:c.height,rows});};img.src=src})}
-let out={};for(let [lab,src] of points){let o=await imgData(src);out[lab]=o.rows.join('\n');}return out;
-
-// snippet 11
-// segment digits by vertical black columns and identify manually via 7segment patterns
-const script=document.querySelector('script[type=module]').textContent;
-const pts=[...script.matchAll(/"label":"(D\d+)","bucket":\d+,"image":"(data:image[^\"]+)/g)].map(m=>({lab:m[1],src:m[2]}));
-async function val(src){return new Promise(res=>{let img=new Image();img.onload=()=>{let c=document.createElement('canvas');c.width=img.width;c.height=img.height;let ctx=c.getContext('2d');ctx.drawImage(img,0,0);let d=ctx.getImageData(0,0,c.width,c.height).data;let cols=[];for(let x=0;x<c.width;x++){let any=false;for(let y=0;y<c.height;y++){let i=(y*c.width+x)*4;if(d[i]<128&&d[i+3]>128){any=true;break}}cols.push(any)};let segs=[];let inS=false,start=0;for(let x=0;x<=cols.length;x++){if(cols[x]&&!inS){start=x;inS=true} if((!cols[x]||x==cols.length)&&inS){if(x-start>1)segs.push([start,x-1]);inS=false}};let digits=segs.map(([a,b])=>{let top=false,mid=false,bot=false,ul=false,ur=false,ll=false,lr=false;for(let x=a;x<=b;x++)for(let y=0;y<c.height;y++){let i=(y*c.width+x)*4;if(d[i]<128&&d[i+3]>128){let yy=y, xx=(x-a)/(b-a+1); if(yy>=6&&yy<=8)top=true;if(yy>=15&&yy<=17)mid=true;if(yy>=24&&yy<=26)bot=true;if(xx<.35&&yy>=9&&yy<=14)ul=true;if(xx>.65&&yy>=9&&yy<=14)ur=true;if(xx<.35&&yy>=18&&yy<=23)ll=true;if(xx>.65&&yy>=18&&yy<=23)lr=true;}}
-let key=[top,ul,ur,mid,ll,lr,bot].map(Boolean).join('');let map={'truefalsetruefalsefalsetruetrue':'1'};let patt={0:'1110111',1:'0010010',2:'1011101',3:'1011011',4:'0111010',5:'1101011',6:'1101111',7:'1010010',8:'1111111',9:'1111011'};let bits=[top,ul,ur,mid,ll,lr,bot].map(v=>v?1:0).join('');return Object.keys(patt).find(k=>patt[k]==bits)||bits}).join('');res(digits)}};img.src=src})}
-let out={};for(const p of pts)out[p.lab]=await val(p.src);return out;
-
-// snippet 12
-const script=document.querySelector('script[type=module]').textContent;
-const pts=[...script.matchAll(/"label":"(D\d+)","bucket":\d+,"image":"(data:image[^\"]+)/g)].map(m=>({lab:m[1],src:m[2]}));
-function decode(src){return new Promise(res=>{let img=new Image();img.onload=()=>{let c=document.createElement('canvas');c.width=img.width;c.height=img.height;let ctx=c.getContext('2d');ctx.drawImage(img,0,0);let d=ctx.getImageData(0,0,c.width,c.height).data;let cols=[];for(let x=0;x<c.width;x++){let any=false;for(let y=0;y<c.height;y++){let i=(y*c.width+x)*4;if(d[i]<128&&d[i+3]>128){any=true;break}}cols.push(any)}let segs=[],ins=false,st=0;for(let x=0;x<=cols.length;x++){if(cols[x]&&!ins){st=x;ins=true} if((!cols[x]||x==cols.length)&&ins){if(x-st>1)segs.push([st,x-1]);ins=false}}let patt={0:'1110111',1:'0010010',2:'1011101',3:'1011011',4:'0111010',5:'1101011',6:'1101111',7:'1010010',8:'1111111',9:'1111011'};let s='';for(let [a,b] of segs){let flags=[0,0,0,0,0,0,0];for(let x=a;x<=b;x++)for(let y=0;y<c.height;y++){let i=(y*c.width+x)*4;if(d[i]<128&&d[i+3]>128){let xx=(x-a)/(b-a+1); if(y>=6&&y<=8)flags[0]=1; if(xx<.35&&y>=9&&y<=14)flags[1]=1; if(xx>.65&&y>=9&&y<=14)flags[2]=1; if(y>=15&&y<=17)flags[3]=1; if(xx<.35&&y>=18&&y<=23)flags[4]=1; if(xx>.65&&y>=18&&y<=23)flags[5]=1; if(y>=24&&y<=26)flags[6]=1;}}let bits=flags.join('');s+=Object.keys(patt).find(k=>patt[k]==bits)||'?'+bits;}res(s)};img.src=src})}
-let out={};for(const p of pts)out[p.lab]=await decode(p.src);return out;
-
-// snippet 13
-const pts=[...document.querySelector('script[type=module]').textContent.matchAll(/"label":"(D\d+)","bucket":\d+,"image":"(data:image[^\"]+)/g)].map(m=>({lab:m[1],src:m[2]}));
-async function ascii(p){let img=new Image();img.src=p.src;await img.decode();let c=document.createElement('canvas');c.width=img.width;c.height=img.height;let ctx=c.getContext('2d');ctx.drawImage(img,0,0);let d=ctx.getImageData(0,0,c.width,c.height).data;let cols=[];for(let x=0;x<c.width;x++){let any=false;for(let y=0;y<c.height;y++){let i=(y*c.width+x)*4;if(d[i]<128&&d[i+3]>128)any=true}cols.push(any)}let segs=[],ins=false,st=0;for(let x=0;x<=cols.length;x++){if(cols[x]&&!ins){st=x;ins=true}if((!cols[x]||x==cols.length)&&ins){if(x-st>1)segs.push([st,x-1]);ins=false}}return p.lab+' '+segs.map(([a,b])=>{let rows=[];for(let y=0;y<c.height;y++){let s='';for(let x=a;x<=b;x++){let i=(y*c.width+x)*4;s+=d[i]<128&&d[i+3]>128?'#':' '}rows.push(s)}return rows.join('\n')}).join('\n---\n')}
-return (await Promise.all(pts.map(ascii))).join('\n====\n').slice(0,6500)
+// create enlarged combined image for screenshot? append all digits text images to page visible
+const div=document.createElement('div'); div.style.cssText='position:fixed;left:10px;top:10px;background:white;z-index:9999;font-size:30px';
+for (const b of document.querySelectorAll('#dates button')){b.click(); await new Promise(r=>setTimeout(r,20)); const img=document.querySelector('#tooltip img').cloneNode(); img.style.cssText='width:288px;height:99px;image-rendering:pixelated;vertical-align:middle'; div.append(b.textContent+' '); div.append(img); div.append(document.createElement('br'));}
+document.body.append(div); return true;
 
 
 --- extract_page.js (in-page extractor) ---

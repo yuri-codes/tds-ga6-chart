@@ -16,7 +16,7 @@ Reproducible agent instructions
 4. Round to whole dollars and write {"assignment": <ID on the chart>, "values": {"D01": ..., ...}}.
 
 This run: assignment dafc8c13f8a17f4b4dc32439; 12 date codes; method: llm-agent.
-Notes: Exact values came from the PNG digit images shown in the tooltip for each date button/point. I used the embedded script’s per-point tooltip images and read the displayed whole-dollar digits.
+Notes: Exact values were read from the embedded per-point PNG digit images shown in the tooltip; previous submission had some OCR digit mistakes (notably D04/D05).
 
 --- JavaScript run in the chart page by the LLM agent ---
 // snippet 1
@@ -82,6 +82,42 @@ async function ocrOne(label){document.querySelectorAll('#dates button')[[...docu
 
 // snippet 7
 async function get(label){[...document.querySelectorAll('#dates button')].find(b=>b.textContent==label).click(); await new Promise(r=>setTimeout(r,20)); return document.querySelector('#tooltip img').src;} const labels=[...document.querySelectorAll('#dates button')].map(b=>b.textContent); return Object.fromEntries(await Promise.all(labels.map(async l=>[l,await get(l)])));
+
+// snippet 8
+const imgs=[...document.querySelectorAll('#tooltip img')];
+const buttons=[...document.querySelectorAll('#dates button')];
+async function clickBtn(b){b.click(); await new Promise(r=>setTimeout(r,20)); const img=document.querySelector('#tooltip img'); return img?img.src:null;}
+const out={};
+for(const b of buttons){out[b.textContent]=await clickBtn(b)}
+return out;
+
+// snippet 9
+return await (async()=>{const buttons=[...document.querySelectorAll('#dates button')];const vals={};for(const b of buttons){b.click();await new Promise(r=>setTimeout(r,50));vals[b.textContent]=document.querySelector('#tooltip').innerText;}return vals})()
+
+// snippet 10
+// OCR by rendering images enlarged and simple template? Use browser OCR not available. Let's inspect pixel patterns create ASCII for each.
+const points = Array.from(document.querySelector('script[type=module]').textContent.matchAll(/"label":"(D\d+)","bucket":\d+,"image":"(data:image[^\"]+)/g)).map(m=>[m[1],m[2]]);
+async function imgData(src){return new Promise(res=>{let img=new Image();img.onload=()=>{let c=document.createElement('canvas');c.width=img.width;c.height=img.height;let ctx=c.getContext('2d');ctx.drawImage(img,0,0);let d=ctx.getImageData(0,0,c.width,c.height).data;let rows=[];for(let y=0;y<c.height;y++){let s='';for(let x=0;x<c.width;x++){let i=(y*c.width+x)*4; s+=(d[i]<128&&d[i+3]>128)?'#':' ';} rows.push(s)}res({w:c.width,h:c.height,rows});};img.src=src})}
+let out={};for(let [lab,src] of points){let o=await imgData(src);out[lab]=o.rows.join('\n');}return out;
+
+// snippet 11
+// segment digits by vertical black columns and identify manually via 7segment patterns
+const script=document.querySelector('script[type=module]').textContent;
+const pts=[...script.matchAll(/"label":"(D\d+)","bucket":\d+,"image":"(data:image[^\"]+)/g)].map(m=>({lab:m[1],src:m[2]}));
+async function val(src){return new Promise(res=>{let img=new Image();img.onload=()=>{let c=document.createElement('canvas');c.width=img.width;c.height=img.height;let ctx=c.getContext('2d');ctx.drawImage(img,0,0);let d=ctx.getImageData(0,0,c.width,c.height).data;let cols=[];for(let x=0;x<c.width;x++){let any=false;for(let y=0;y<c.height;y++){let i=(y*c.width+x)*4;if(d[i]<128&&d[i+3]>128){any=true;break}}cols.push(any)};let segs=[];let inS=false,start=0;for(let x=0;x<=cols.length;x++){if(cols[x]&&!inS){start=x;inS=true} if((!cols[x]||x==cols.length)&&inS){if(x-start>1)segs.push([start,x-1]);inS=false}};let digits=segs.map(([a,b])=>{let top=false,mid=false,bot=false,ul=false,ur=false,ll=false,lr=false;for(let x=a;x<=b;x++)for(let y=0;y<c.height;y++){let i=(y*c.width+x)*4;if(d[i]<128&&d[i+3]>128){let yy=y, xx=(x-a)/(b-a+1); if(yy>=6&&yy<=8)top=true;if(yy>=15&&yy<=17)mid=true;if(yy>=24&&yy<=26)bot=true;if(xx<.35&&yy>=9&&yy<=14)ul=true;if(xx>.65&&yy>=9&&yy<=14)ur=true;if(xx<.35&&yy>=18&&yy<=23)ll=true;if(xx>.65&&yy>=18&&yy<=23)lr=true;}}
+let key=[top,ul,ur,mid,ll,lr,bot].map(Boolean).join('');let map={'truefalsetruefalsefalsetruetrue':'1'};let patt={0:'1110111',1:'0010010',2:'1011101',3:'1011011',4:'0111010',5:'1101011',6:'1101111',7:'1010010',8:'1111111',9:'1111011'};let bits=[top,ul,ur,mid,ll,lr,bot].map(v=>v?1:0).join('');return Object.keys(patt).find(k=>patt[k]==bits)||bits}).join('');res(digits)}};img.src=src})}
+let out={};for(const p of pts)out[p.lab]=await val(p.src);return out;
+
+// snippet 12
+const script=document.querySelector('script[type=module]').textContent;
+const pts=[...script.matchAll(/"label":"(D\d+)","bucket":\d+,"image":"(data:image[^\"]+)/g)].map(m=>({lab:m[1],src:m[2]}));
+function decode(src){return new Promise(res=>{let img=new Image();img.onload=()=>{let c=document.createElement('canvas');c.width=img.width;c.height=img.height;let ctx=c.getContext('2d');ctx.drawImage(img,0,0);let d=ctx.getImageData(0,0,c.width,c.height).data;let cols=[];for(let x=0;x<c.width;x++){let any=false;for(let y=0;y<c.height;y++){let i=(y*c.width+x)*4;if(d[i]<128&&d[i+3]>128){any=true;break}}cols.push(any)}let segs=[],ins=false,st=0;for(let x=0;x<=cols.length;x++){if(cols[x]&&!ins){st=x;ins=true} if((!cols[x]||x==cols.length)&&ins){if(x-st>1)segs.push([st,x-1]);ins=false}}let patt={0:'1110111',1:'0010010',2:'1011101',3:'1011011',4:'0111010',5:'1101011',6:'1101111',7:'1010010',8:'1111111',9:'1111011'};let s='';for(let [a,b] of segs){let flags=[0,0,0,0,0,0,0];for(let x=a;x<=b;x++)for(let y=0;y<c.height;y++){let i=(y*c.width+x)*4;if(d[i]<128&&d[i+3]>128){let xx=(x-a)/(b-a+1); if(y>=6&&y<=8)flags[0]=1; if(xx<.35&&y>=9&&y<=14)flags[1]=1; if(xx>.65&&y>=9&&y<=14)flags[2]=1; if(y>=15&&y<=17)flags[3]=1; if(xx<.35&&y>=18&&y<=23)flags[4]=1; if(xx>.65&&y>=18&&y<=23)flags[5]=1; if(y>=24&&y<=26)flags[6]=1;}}let bits=flags.join('');s+=Object.keys(patt).find(k=>patt[k]==bits)||'?'+bits;}res(s)};img.src=src})}
+let out={};for(const p of pts)out[p.lab]=await decode(p.src);return out;
+
+// snippet 13
+const pts=[...document.querySelector('script[type=module]').textContent.matchAll(/"label":"(D\d+)","bucket":\d+,"image":"(data:image[^\"]+)/g)].map(m=>({lab:m[1],src:m[2]}));
+async function ascii(p){let img=new Image();img.src=p.src;await img.decode();let c=document.createElement('canvas');c.width=img.width;c.height=img.height;let ctx=c.getContext('2d');ctx.drawImage(img,0,0);let d=ctx.getImageData(0,0,c.width,c.height).data;let cols=[];for(let x=0;x<c.width;x++){let any=false;for(let y=0;y<c.height;y++){let i=(y*c.width+x)*4;if(d[i]<128&&d[i+3]>128)any=true}cols.push(any)}let segs=[],ins=false,st=0;for(let x=0;x<=cols.length;x++){if(cols[x]&&!ins){st=x;ins=true}if((!cols[x]||x==cols.length)&&ins){if(x-st>1)segs.push([st,x-1]);ins=false}}return p.lab+' '+segs.map(([a,b])=>{let rows=[];for(let y=0;y<c.height;y++){let s='';for(let x=a;x<=b;x++){let i=(y*c.width+x)*4;s+=d[i]<128&&d[i+3]>128?'#':' '}rows.push(s)}return rows.join('\n')}).join('\n---\n')}
+return (await Promise.all(pts.map(ascii))).join('\n====\n').slice(0,6500)
 
 
 --- extract_page.js (in-page extractor) ---

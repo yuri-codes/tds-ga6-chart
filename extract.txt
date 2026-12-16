@@ -1,12 +1,63 @@
-TDS GA6 - The chart without a CSV: exact extraction
-Each date button shows a 96x33 PNG of the revenue drawn in a 5x7 pixel font scaled 3x (digit cells 18 px apart from x=3, y=6).
-Steps: load the chart in headless Chromium (Playwright), click each #dates button, draw the #tooltip img on a canvas, sample the centre pixel of every 3x3 block to get a 5x7 bit pattern per digit, and match it exactly against the font templates below (no OCR guessing).
+TDS GA6 - 'The chart without a CSV': how report.json was produced
+Run: 2026-12-16 22:24 UTC by an unattended agent.
 
-In-page sampler (page.evaluate):
-async () => { const out = {}; for (const b of document.querySelectorAll('#dates button')) { b.click(); await new Promise(r => setTimeout(r, 150)); const img = document.querySelector('#tooltip img'); await img.decode(); const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight; const x = c.getContext('2d'); x.drawImage(img, 0, 0); const d = x.getImageData(0, 0, c.width, c.height).data; const cells = []; for (let i = 0; i < 5; i++) { let g = ''; for (let r = 0; r < 7; r++) for (let k = 0; k < 5; k++) { const px = 3 + 18 * i + 3 * k + 1, py = 6 + 3 * r + 1; g += d[(py * c.width + px) * 4] < 128 ? '1' : '0'; } cells.push(g); } out[b.textContent.trim()] = cells; } return {cells: out, text: document.body.innerText.slice(0, 3000)}; }
+Reproducible agent instructions
+1. Poll the GA6 chart status every 20 seconds. When the chart opens, load the personal chart page
+   ('Open your chart') in headless Chromium with Playwright (viewport 1600x1100) and wait for it to render.
+2. Run the in-page extractor below (page.evaluate). It collects date-code -> number maps from exact sources:
+   chart-library objects (Chart.js, ECharts, Plotly, Highcharts), d3-bound __data__ on SVG marks,
+   React props, page globals, network JSON/CSV and data-* / aria-label attributes; visible labels are used
+   only as a rounded cross-check. If no exact source covers every date code, hover every SVG mark / sweep
+   the canvas and parse the tooltips.
+3. Group identical maps, rank by coverage of the date codes shown, revenue-named fields, agreement between
+   independent sources and source exactness. If the result is ambiguous (or the grader reports wrong
+   values), an LLM agent inspects the live page with the JavaScript snippets listed below and picks the
+   revenue series.
+4. Round to whole dollars and write {"assignment": <ID on the chart>, "values": {"D01": ..., ...}}.
 
-Digit templates (row-major 5x7 bits):
+This run: assignment dafc8c13f8a17f4b4dc32439; 12 date codes; method: pixel-font decode of the per-date digit images.
+
+Exact pixel-font decode (used for this run)
+The chart gives each date's revenue only as a small PNG of digits drawn in a 5x7 pixel font scaled
+by an integer factor. The snippet below binarises every date's image in the page (canvas, luminance
+< 128 = ink). In Python the scale comes from the ink height (7 font rows), then the cell pitch and left
+offset are searched until rendering the digit templates below reproduces the image pixel-for-pixel.
+Any pixel that does not fit means 'not exact' and the agent falls back to the other extractors.
+
+--- in-page snippet (page.evaluate) ---
+async () => {
+  const bin = async (src) => {
+    const img = new Image(); img.src = src; await img.decode();
+    const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+    const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0);
+    const d = x.getImageData(0, 0, c.width, c.height).data; const rows = [];
+    for (let y = 0; y < c.height; y++) { let s = ''; for (let i = 0; i < c.width; i++) {
+      const p = (y * c.width + i) * 4; s += (0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2]) < 128 ? '1' : '0'; } rows.push(s); }
+    return rows;
+  };
+  const out = {}; let how = '';
+  const isCode = (t) => /^D\d{1,3}$/.test((t || '').trim());
+  let pts = null;
+  try { pts = (typeof points !== 'undefined') ? points : null; } catch (e) {}
+  if (Array.isArray(pts) && pts.length && pts.every(p => p && isCode(p.label) && typeof p.image === 'string')) {
+    how = 'page data: points[].image';
+    for (const p of pts) out[p.label.trim()] = await bin(p.image);
+    return {how, out};
+  }
+  let btns = [...document.querySelectorAll('#dates button')];
+  if (!btns.length) btns = [...document.querySelectorAll('button, [role=button]')].filter(b => isCode(b.textContent));
+  for (const b of btns) {
+    b.click(); await new Promise(r => setTimeout(r, 200));
+    const imgs = [...document.querySelectorAll('#tooltip img, img')].filter(i => i.src.startsWith('data:image') && i.offsetParent !== null);
+    if (imgs.length) out[b.textContent.trim()] = await bin(imgs[0].src);
+  }
+  how = 'clicked #dates buttons, read #tooltip img';
+  return {how, out};
+}
+
+--- 5x7 digit templates (row-major, 1 = ink) ---
 {
+ "0": "01110100011001110101110011000101110",
  "1": "00100011000010000100001000010001110",
  "2": "01110100010000100010001000100011111",
  "3": "11110000010000101110000010000111110",
@@ -15,6 +66,313 @@ Digit templates (row-major 5x7 bits):
  "6": "01110100001000011110100011000101110",
  "7": "11111000010001000100010000100001000",
  "8": "01110100011000101110100011000101110",
- "9": "01110100011000101111000010000101110",
- "0": "01110100011001110101110011000101110"
+ "9": "01110100011000101111000010000101110"
+}
+zero variants accepted: 01110100011000110001100011000101110, 01110100011100110101100111000101110, 01110100011000110101100011000101110
+
+--- extract_page.js (in-page extractor) ---
+// In-page extractor for the GA6 "chart without a CSV" question.
+// Runs inside the rendered chart page (headless Chromium via Playwright) and
+// returns every place it can find a date-code -> number mapping, plus the
+// assignment-ID candidates and the set of date codes visible on the page.
+// Exact sources (chart-library data, d3-bound data, page globals) are tried
+// before rounded ones (visible labels).
+async () => {
+  const CODE_RE = /^D\d{1,3}$/;
+  const CODE_G = /\bD\d{1,3}\b/g;
+  const out = { candidates: [], universe: [], assignment: [], meta: {} };
+  const codeArrays = [];
+  const numArrays = [];
+
+  const num = (v) => {
+    if (typeof v === "number" && isFinite(v)) return v;
+    if (typeof v === "string") {
+      const s = v.replace(/[$,\s]/g, "");
+      if (/^-?\d+(\.\d+)?$/.test(s)) return parseFloat(s);
+    }
+    return null;
+  };
+  const add = (source, path, map, extra = {}) => {
+    if (map && Object.keys(map).length >= 2) out.candidates.push({ source, path, map, ...extra });
+  };
+
+  function walk(root, source, rootPath, maxDepth = 7) {
+    const seen = new WeakSet();
+    let budget = 0;
+    function rec(o, path, depth) {
+      if (++budget > 150000) return;
+      if (o === null || typeof o !== "object" || depth > maxDepth) return;
+      if (seen.has(o)) return;
+      seen.add(o);
+      if (typeof Node !== "undefined" && o instanceof Node) return;
+      if (o === window || o === document) return;
+      let keys;
+      try { keys = Object.keys(o); } catch (e) { return; }
+
+      // A: object keyed by date codes {D01: 123} or {D01: {revenue: 123}}
+      const codeKeys = keys.filter((k) => CODE_RE.test(k));
+      if (codeKeys.length >= 2) {
+        const direct = {}, nested = {};
+        for (const k of codeKeys) {
+          let v; try { v = o[k]; } catch (e) { continue; }
+          const n = num(v);
+          if (n !== null) direct[k] = n;
+          else if (v && typeof v === "object") {
+            for (const [f, fv] of Object.entries(v)) {
+              const fn = num(fv);
+              if (fn !== null) (nested[f] = nested[f] || {})[k] = fn;
+            }
+          }
+        }
+        add(source, path, direct, { field: "(value)" });
+        for (const [f, m] of Object.entries(nested)) add(source, path, m, { field: f });
+      }
+
+      if (Array.isArray(o) && o.length >= 2) {
+        const recs = o.filter((x) => x && typeof x === "object");
+        if (recs.length >= 2 && recs.every(Array.isArray)) {
+          // B1: tuples [["D01", 123, ...], ...]
+          const width = Math.min(12, Math.max(...recs.map((r) => r.length)));
+          for (let ci = 0; ci < width; ci++) {
+            const hits = recs.filter((r) => typeof r[ci] === "string" && CODE_RE.test(r[ci])).length;
+            if (hits < Math.max(2, recs.length * 0.5)) continue;
+            for (let vi = 0; vi < width; vi++) {
+              if (vi === ci) continue;
+              const m = {};
+              for (const r of recs) if (typeof r[ci] === "string" && CODE_RE.test(r[ci])) { const n = num(r[vi]); if (n !== null) m[r[ci]] = n; }
+              add(source, path, m, { field: "[" + vi + "]" });
+            }
+          }
+        } else if (recs.length >= 2) {
+          // B2: records [{date: "D01", revenue: 123}, ...]
+          const fields = new Set();
+          for (const r of recs.slice(0, 60)) { try { Object.keys(r).forEach((k) => fields.add(k)); } catch (e) {} }
+          for (const cf of fields) {
+            const hits = recs.filter((r) => typeof r[cf] === "string" && CODE_RE.test(r[cf])).length;
+            if (hits < Math.max(2, recs.length * 0.5)) continue;
+            for (const vf of fields) {
+              if (vf === cf) continue;
+              const m = {};
+              for (const r of recs) { const c = r[cf]; if (typeof c === "string" && CODE_RE.test(c)) { const n = num(r[vf]); if (n !== null) m[c] = n; } }
+              add(source, path, m, { field: vf, codeField: cf });
+            }
+          }
+        }
+        // C: remember parallel arrays (labels + values) for pairing later
+        if (o.every((x) => typeof x === "string") && o.filter((x) => CODE_RE.test(x)).length >= o.length * 0.8)
+          codeArrays.push({ source, path, arr: o.slice() });
+        else if (o.length <= 500 && numArrays.length < 4000 && o.every((x) => x === null || num(x) !== null))
+          numArrays.push({ source, path, arr: o.map((x) => (x === null ? null : num(x))) });
+        else if (o.length <= 500 && numArrays.length < 4000 && recs.length === o.length && recs.every((r) => !Array.isArray(r) && num(r.y) !== null))
+          numArrays.push({ source, path: path + "[].y", arr: recs.map((r) => num(r.y)) });
+      }
+
+      for (const k of keys.slice(0, 3000)) {
+        let v; try { v = o[k]; } catch (e) { continue; }
+        if (v && typeof v === "object") rec(v, path + (Array.isArray(o) ? "[" + k + "]" : "." + k), depth + 1);
+      }
+    }
+    rec(root, rootPath, 0);
+  }
+
+  // ---------- 1. chart libraries (exact) ----------
+  try {
+    const C = window.Chart;
+    if (C) {
+      const insts = new Set();
+      try { Object.values(C.instances || {}).forEach((i) => insts.add(i)); } catch (e) {}
+      document.querySelectorAll("canvas").forEach((cv) => { try { const i = C.getChart && C.getChart(cv); if (i) insts.add(i); } catch (e) {} });
+      let n = 0;
+      for (const ch of insts) {
+        const labels = (ch.data && ch.data.labels) || [];
+        (ch.data.datasets || []).forEach((ds, j) => {
+          const m = {};
+          (ds.data || []).forEach((d, i) => {
+            const lab = d && typeof d === "object" && !Array.isArray(d) ? (d.x ?? labels[i]) : labels[i];
+            const val = d && typeof d === "object" && !Array.isArray(d) ? num(d.y) : num(d);
+            if (typeof lab === "string" && CODE_RE.test(lab) && val !== null) m[lab] = val;
+          });
+          add("chartjs", `chart${n}.datasets[${j}]`, m, { field: ds.label || "" });
+        });
+        walk(ch.data, "chartjs", `chart${n}.data`);
+        n++;
+      }
+      out.meta.chartjs = n;
+    }
+  } catch (e) { out.meta.chartjsErr = String(e); }
+
+  try {
+    if (window.echarts) {
+      let n = 0;
+      document.querySelectorAll("[_echarts_instance_]").forEach((el) => {
+        const inst = window.echarts.getInstanceByDom(el);
+        if (!inst) return;
+        const opt = inst.getOption();
+        const xs = [].concat(opt.xAxis || [], opt.yAxis || []);
+        const cats = xs.map((a) => a && a.data).filter((d) => Array.isArray(d));
+        (opt.series || []).forEach((s, j) => {
+          const m = {};
+          (s.data || []).forEach((d, i) => {
+            let lab = null, val = null;
+            if (Array.isArray(d)) { const c = d.find((x) => typeof x === "string" && CODE_RE.test(x)); lab = c; val = num(d.find((x) => num(x) !== null)); }
+            else if (d && typeof d === "object") { lab = d.name; val = num(Array.isArray(d.value) ? d.value[1] : d.value); }
+            else { val = num(d); for (const c of cats) if (typeof c[i] === "string" && CODE_RE.test(c[i])) { lab = c[i]; break; } if (cats[0] && cats[0][i] && cats[0][i].value) lab = cats[0][i].value; }
+            if (typeof lab === "string" && CODE_RE.test(lab) && val !== null) m[lab] = val;
+          });
+          add("echarts", `echarts${n}.series[${j}]`, m, { field: s.name || "" });
+        });
+        walk(opt, "echarts", `echarts${n}.option`);
+        n++;
+      });
+      out.meta.echarts = n;
+    }
+  } catch (e) { out.meta.echartsErr = String(e); }
+
+  try {
+    const plots = document.querySelectorAll(".js-plotly-plot");
+    plots.forEach((gd, n) => {
+      (gd.data || []).forEach((t, j) => {
+        const m = {};
+        const xs = t.x || [], ys = t.y || [];
+        const len = Math.max(xs.length || 0, ys.length || 0);
+        for (let i = 0; i < len; i++) {
+          if (typeof xs[i] === "string" && CODE_RE.test(xs[i]) && num(ys[i]) !== null) m[xs[i]] = num(ys[i]);
+          else if (typeof ys[i] === "string" && CODE_RE.test(ys[i]) && num(xs[i]) !== null) m[ys[i]] = num(xs[i]);
+        }
+        add("plotly", `plot${n}.data[${j}]`, m, { field: t.name || "" });
+      });
+      walk(gd.data, "plotly", `plot${n}.data`);
+    });
+    out.meta.plotly = plots.length;
+  } catch (e) { out.meta.plotlyErr = String(e); }
+
+  try {
+    if (window.Highcharts) {
+      (window.Highcharts.charts || []).filter(Boolean).forEach((ch, n) => {
+        ch.series.forEach((s, j) => {
+          const m = {};
+          (s.points || []).forEach((p) => { const lab = p.category ?? p.name; if (typeof lab === "string" && CODE_RE.test(lab) && num(p.y) !== null) m[lab] = num(p.y); });
+          add("highcharts", `hc${n}.series[${j}]`, m, { field: s.name || "" });
+        });
+      });
+    }
+  } catch (e) { out.meta.highchartsErr = String(e); }
+
+  // ---------- 2. data bound to DOM/SVG nodes (d3 __data__, Vue/React-ish props) ----------
+  try {
+    const bound = [];
+    const els = document.querySelectorAll("*");
+    for (const el of els) {
+      if (el.__data__ !== undefined) bound.push(el.__data__);
+    }
+    out.meta.d3bound = bound.length;
+    if (bound.length) walk(bound, "d3", "__data__");
+    // React fiber props on SVG/HTML marks
+    const fiberData = [];
+    for (const el of els) {
+      for (const k of Object.keys(el)) {
+        if (k.startsWith("__reactProps") || k.startsWith("__reactFiber")) {
+          try { const p = k.startsWith("__reactProps") ? el[k] : el[k].memoizedProps; if (p && typeof p === "object") fiberData.push(p); } catch (e) {}
+        }
+      }
+      if (fiberData.length > 3000) break;
+    }
+    if (fiberData.length) walk(fiberData, "react", "props", 5);
+  } catch (e) { out.meta.boundErr = String(e); }
+
+  // ---------- 3. page globals (anything the page defined on window) ----------
+  try {
+    const ifr = document.createElement("iframe");
+    ifr.style.display = "none";
+    document.body.appendChild(ifr);
+    const base = new Set(Object.getOwnPropertyNames(ifr.contentWindow));
+    ifr.remove();
+    const own = Object.getOwnPropertyNames(window).filter((k) => !base.has(k) && !/^(webkit|on|__ga6)/.test(k));
+    if (window.__ga6seen && window.__ga6seen.length) walk(window.__ga6seen, "json-parse", "JSON.parse()", 7);
+    out.meta.globals = own.slice(0, 200);
+    for (const k of own) {
+      let v; try { v = window[k]; } catch (e) { continue; }
+      if (v && typeof v === "object") walk(v, "globals", "window." + k, 6);
+    }
+  } catch (e) { out.meta.globalsErr = String(e); }
+
+  // ---------- 4. pair parallel arrays (labels[] + values[]) ----------
+  try {
+    const common = (a, b) => { let i = 0; while (i < a.length && i < b.length && a[i] === b[i]) i++; return i; };
+    const pairs = [];
+    for (const ca of codeArrays) for (const na of numArrays) {
+      if (na.arr.length !== ca.arr.length) continue;
+      const m = {};
+      ca.arr.forEach((c, i) => { if (CODE_RE.test(c) && na.arr[i] !== null) m[c] = na.arr[i]; });
+      pairs.push({ sim: (ca.source === na.source ? 1000 : 0) + common(ca.path, na.path), ca, na, m });
+    }
+    pairs.sort((a, b) => b.sim - a.sim);
+    for (const p of pairs.slice(0, 25)) add(p.na.source + "-pair", p.ca.path + " + " + p.na.path, p.m, { field: p.na.path.split(".").pop() });
+  } catch (e) { out.meta.pairErr = String(e); }
+
+  // ---------- 5. visible / attribute text (may be rounded) ----------
+  const PAIR_RE = /\b(D\d{1,3})\b[^\dD$]{0,40}?(?:revenue[^\d$-]{0,15})?(-?\$?\s?-?[\d,]+(?:\.\d+)?)\s*([kKmM](?![a-z]))?/g;
+  const parsePairs = (text) => {
+    const m = {};
+    let x;
+    PAIR_RE.lastIndex = 0;
+    while ((x = PAIR_RE.exec(text))) {
+      const raw = x[2].replace(/[$,\s]/g, "");
+      let v = parseFloat(raw);
+      if (!isFinite(v)) continue;
+      if (x[3]) continue; // "12.3K" style labels are rounded: skip
+      if (!/\$/.test(x[2]) && Math.abs(v) < 100 && !/revenue/i.test(x[0])) continue; // probably not money
+      m[x[1]] = v;
+    }
+    return m;
+  };
+  try {
+    const attrTexts = [];
+    document.querySelectorAll("*").forEach((el) => {
+      for (const a of el.attributes || []) if (/^(aria-|title$|data-)/.test(a.name) && /D\d/.test(a.value)) attrTexts.push(a.value);
+      if (el.tagName && el.tagName.toLowerCase() === "title" && /D\d/.test(el.textContent)) attrTexts.push(el.textContent);
+    });
+    add("attributes", "aria/title/data-*", parsePairs(attrTexts.join("\n")), { rounded: false });
+    // data-* attributes on marks that carry a code and a value separately
+    const m2 = {};
+    document.querySelectorAll("[data-date],[data-code],[data-key],[data-label]").forEach((el) => {
+      const code = el.dataset.date || el.dataset.code || el.dataset.key || el.dataset.label;
+      const val = num(el.dataset.value ?? el.dataset.revenue ?? el.dataset.y);
+      if (code && CODE_RE.test(code) && val !== null) m2[code] = val;
+    });
+    add("attributes", "data-*", m2);
+  } catch (e) { out.meta.attrErr = String(e); }
+
+  const bodyText = document.body ? document.body.innerText : "";
+  let svgText = "";
+  document.querySelectorAll("svg text").forEach((t) => { svgText += t.textContent + "\n"; });
+  add("visible-text", "innerText", parsePairs(bodyText + "\n" + svgText), { rounded: true });
+
+  // ---------- 6. universe of date codes, assignment ID ----------
+  const codes = new Set((bodyText + "\n" + svgText).match(CODE_G) || []);
+  document.querySelectorAll("*").forEach((el) => { for (const a of el.attributes || []) (a.value.match(CODE_G) || []).forEach((c) => codes.add(c)); });
+  for (const c of out.candidates) for (const k of Object.keys(c.map)) codes.add(k);
+  out.universeVisible = [...new Set((bodyText + "\n" + svgText).match(CODE_G) || [])].sort();
+  out.universe = [...codes].sort((a, b) => parseInt(a.slice(1)) - parseInt(b.slice(1)));
+
+  const ASSIGN_RE = /(assignment(?:\s*id)?|chart\s*id|report\s*id|\bid)\s*[:#=]?\s*([A-Za-z0-9][A-Za-z0-9_.-]{3,})/gi;
+  const lines = (bodyText + "\n" + document.title).split("\n").map((l) => l.trim()).filter(Boolean);
+  for (const l of lines) {
+    let x; ASSIGN_RE.lastIndex = 0;
+    while ((x = ASSIGN_RE.exec(l))) {
+      if (/^(the|your|shown|on|of|is|and|for)$/i.test(x[2])) continue;
+      out.assignment.push({ label: x[1], id: x[2].replace(/[.]+$/, ""), line: l.slice(0, 200) });
+    }
+  }
+  document.querySelectorAll("[data-assignment],[data-assignment-id],#assignment,.assignment,[id*=assignment],[class*=assignment]").forEach((el) => {
+    const v = el.dataset.assignment || el.dataset.assignmentId || el.textContent.trim();
+    if (v) out.assignment.push({ label: "element", id: v.replace(/^.*?[:#]\s{0,}/, "").trim().split(/\s+/)[0], line: v.slice(0, 200) });
+  });
+
+  out.meta.title = document.title;
+  out.meta.svg = document.querySelectorAll("svg").length;
+  out.meta.canvas = document.querySelectorAll("canvas").length;
+  out.text = bodyText.slice(0, 12000);
+  out.scripts = [...document.scripts].map((s) => ({ src: s.src || null, inline: s.src ? null : s.textContent.slice(0, 20000), type: s.type || "" }));
+  return out;
 }

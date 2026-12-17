@@ -1,5 +1,5 @@
 TDS GA6 - 'The chart without a CSV': how report.json was produced
-Run: 2026-12-16 22:24 UTC by an unattended agent.
+Run: 2026-12-17 00:29 UTC by an unattended agent.
 
 Reproducible agent instructions
 1. Poll the GA6 chart status every 20 seconds. When the chart opens, load the personal chart page

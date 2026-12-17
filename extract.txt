@@ -1,5 +1,5 @@
 TDS GA6 - 'The chart without a CSV': how report.json was produced
-Run: 2026-12-17 00:29 UTC by an unattended agent.
+Run: 2026-12-17 20:13 UTC by an unattended agent.
 
 Reproducible agent instructions
 1. Poll the GA6 chart status every 20 seconds. When the chart opens, load the personal chart page
@@ -15,7 +15,7 @@ Reproducible agent instructions
    revenue series.
 4. Round to whole dollars and write {"assignment": <ID on the chart>, "values": {"D01": ..., ...}}.
 
-This run: assignment dafc8c13f8a17f4b4dc32439; 12 date codes; method: pixel-font decode of the per-date digit images.
+This run: assignment de977a503f014f8bcd04b7b9; 6 date codes; method: pixel-font decode of the per-date digit images.
 
 Exact pixel-font decode (used for this run)
 The chart gives each date's revenue only as a small PNG of digits drawn in a 5x7 pixel font scaled

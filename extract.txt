@@ -1,5 +1,5 @@
 TDS GA6 - 'The chart without a CSV': how report.json was produced
-Run: 2026-12-17 20:15 UTC by an unattended agent.
+Run: 2026-12-18 21:16 UTC by an unattended agent.
 
 Reproducible agent instructions
 1. Poll the GA6 chart status every 20 seconds. When the chart opens, load the personal chart page
@@ -15,7 +15,7 @@ Reproducible agent instructions
    revenue series.
 4. Round to whole dollars and write {"assignment": <ID on the chart>, "values": {"D01": ..., ...}}.
 
-This run: assignment de977a503f014f8bcd04b7b9; 6 date codes; method: pixel-font decode of the per-date digit images.
+This run: assignment 6b5f0e751dc58b6c68d8abdc; 12 date codes; method: pixel-font decode of the per-date digit images.
 
 Exact pixel-font decode (used for this run)
 The chart gives each date's revenue only as a small PNG of digits drawn in a 5x7 pixel font scaled
@@ -26,33 +26,80 @@ Any pixel that does not fit means 'not exact' and the agent falls back to the ot
 
 --- in-page snippet (page.evaluate) ---
 async () => {
-  const bin = async (src) => {
-    const img = new Image(); img.src = src; await img.decode();
-    const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
-    const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0);
-    const d = x.getImageData(0, 0, c.width, c.height).data; const rows = [];
-    for (let y = 0; y < c.height; y++) { let s = ''; for (let i = 0; i < c.width; i++) {
-      const p = (y * c.width + i) * 4; s += (0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2]) < 128 ? '1' : '0'; } rows.push(s); }
-    return rows;
-  };
-  const out = {}; let how = '';
-  const isCode = (t) => /^D\d{1,3}$/.test((t || '').trim());
-  let pts = null;
-  try { pts = (typeof points !== 'undefined') ? points : null; } catch (e) {}
-  if (Array.isArray(pts) && pts.length && pts.every(p => p && isCode(p.label) && typeof p.image === 'string')) {
-    how = 'page data: points[].image';
-    for (const p of pts) out[p.label.trim()] = await bin(p.image);
-    return {how, out};
-  }
-  let btns = [...document.querySelectorAll('#dates button')];
-  if (!btns.length) btns = [...document.querySelectorAll('button, [role=button]')].filter(b => isCode(b.textContent));
-  for (const b of btns) {
-    b.click(); await new Promise(r => setTimeout(r, 200));
-    const imgs = [...document.querySelectorAll('#tooltip img, img')].filter(i => i.src.startsWith('data:image') && i.offsetParent !== null);
-    if (imgs.length) out[b.textContent.trim()] = await bin(imgs[0].src);
-  }
-  how = 'clicked #dates buttons, read #tooltip img';
-  return {how, out};
+const bin = async (src) => {
+const img = new Image(); img.src = src; await img.decode();
+const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0);
+const d = x.getImageData(0, 0, c.width, c.height).data; const rows = [];
+for (let y = 0; y < c.height; y++) { let s = ''; for (let i = 0; i < c.width; i++) {
+const p = (y * c.width + i) * 4; s += (0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2]) < 128 ? '1' : '0'; } rows.push(s); }
+return rows;
+};
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const isCode = (t) => /^D\d{1,3}$/.test((t || '').trim());
+const shown = (el) => el && el.offsetParent !== null;
+const how = [];
+// 1. what the page shows: click every date button, in every view (week/page/tab) the page offers
+const fromClicks = {};
+const harvest = async () => {
+let btns = [...document.querySelectorAll('#dates button')].filter(shown);
+if (!btns.length) btns = [...document.querySelectorAll('button, [role=button], [role=tab], a')].filter(b => shown(b) && isCode(b.textContent));
+let n = 0;
+for (const b of btns) {
+const lab = b.textContent.trim();
+if (!isCode(lab) || fromClicks[lab]) continue;
+b.click(); await sleep(200);
+const imgs = [...document.querySelectorAll('#tooltip img, img')].filter(i => shown(i) && (i.src || '').startsWith('data:image'));
+if (imgs.length) { fromClicks[lab] = imgs[0].src; n++; }
+}
+return n;
+};
+await harvest();
+for (const sel of [...document.querySelectorAll('select')]) {
+const start = sel.value;
+for (const opt of [...sel.options]) {
+sel.value = opt.value;
+sel.dispatchEvent(new Event('input', { bubbles: true }));
+sel.dispatchEvent(new Event('change', { bubbles: true }));
+await sleep(250);
+await harvest();
+}
+sel.value = start; sel.dispatchEvent(new Event('change', { bubbles: true }));
+}
+const viewRe = /^(week|page|part|set|tab|range|group)\s*[0-9]+$/i;
+for (const b of [...document.querySelectorAll('button, [role=tab], a, label')].filter(e => shown(e) && viewRe.test((e.textContent || '').trim()))) {
+b.click(); await sleep(250); await harvest();
+}
+for (const r of [...document.querySelectorAll('input[type=radio]')]) { r.click(); await sleep(250); await harvest(); }
+for (let k = 0; k < 8; k++) {
+const nx = [...document.querySelectorAll('button, a, [role=button]')].find(e => shown(e) && /^(next|more|older|newer|›|»|→|>)$/i.test((e.textContent || '').trim()) && !e.disabled);
+if (!nx) break;
+nx.click(); await sleep(250);
+if (!(await harvest())) break;
+}
+if (Object.keys(fromClicks).length) how.push('clicked date buttons in every view: ' + Object.keys(fromClicks).length);
+// 2. what the page's own data holds (module scripts too): objects with a D-code label and a digit image
+const fromData = {};
+const objRe = /\{[^{}]*data:image\/[a-z]+;base64,[^{}]*\}/g;
+for (const s of [...document.scripts]) {
+const txt = s.textContent || '';
+if (!txt.includes('data:image')) continue;
+for (const m of txt.matchAll(objRe)) {
+const o = m[0];
+const lab = o.match(/"(?:label|date|code|day|name|x|key)"\s*:\s*"(D\d{1,3})"/) || o.match(/"(D\d{1,3})"/);
+const img = o.match(/data:image\/[a-z]+;base64,[A-Za-z0-9+\/=]+/);
+if (lab && img && !fromData[lab[1]]) fromData[lab[1]] = img[0];
+}
+}
+try { if (typeof points !== 'undefined' && Array.isArray(points)) for (const p of points) if (p && isCode(p.label) && typeof p.image === 'string' && !fromData[p.label.trim()]) fromData[p.label.trim()] = p.image; } catch (e) {}
+if (Object.keys(fromData).length) how.push('page data: ' + Object.keys(fromData).length);
+// merge: shown values win; page data fills dates no view showed; disagreements are reported
+const conflicts = Object.keys(fromClicks).filter(k => fromData[k] && fromData[k] !== fromClicks[k]);
+if (conflicts.length) how.push('page data differs from shown value for ' + conflicts.join(','));
+const merged = Object.assign({}, fromData, fromClicks);
+const out = {};
+for (const [k, src] of Object.entries(merged)) out[k] = await bin(src);
+return { how: how.join('; '), out, conflicts, clicked: Object.keys(fromClicks), data: Object.keys(fromData) };
 }
 
 --- 5x7 digit templates (row-major, 1 = ink) ---
